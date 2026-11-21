@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Aria</string>
+    <string name="service_desc">Permite que a Aria leia a tela, toque em botões e abra aplicativos.</string>
+</resources>
