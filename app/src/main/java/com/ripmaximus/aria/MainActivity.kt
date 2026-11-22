@@ -22,6 +22,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
@@ -45,9 +46,13 @@ class MainActivity : AppCompatActivity() {
     private var listening = false
     private var player: MediaPlayer? = null
 
-    // "para a música", "desliga o som", "chega", "silêncio"...
-    private val stopMusicRegex = Regex(
-        "(par\\w*|desliga\\w*|cort\\w*|tir\\w*|mut\\w*)\\s+(a\\s+|o\\s+)?(m[uú]sica|som)|^(chega|sil[eê]ncio)[.!]?$"
+    // "para a música", "para de falar", "cala a boca", "silêncio", "chega"...
+    private val stopRegex = Regex(
+        "^(?:agora\\s+|por favor\\s+)?(?:" +
+            "(?:par\\w*|desliga\\w*|cort\\w*|tir\\w*|mut\\w*)\\s+(?:a\\s+|o\\s+)?(?:m[uú]sica|som)" +
+            "|(?:par\\w*|cal\\w*)\\s+(?:de\\s+)?(?:fal\\w*|a\\s+boca)" +
+            "|chega|sil[eê]ncio|cala\\s+a\\s+boca" +
+            ")(?:\\s+por favor)?[.!]?$"
     )
 
     private val pickMusic = registerForActivityResult(
@@ -154,7 +159,7 @@ class MainActivity : AppCompatActivity() {
         return col
     }
 
-    // ---------- voz ----------
+    // ---------- voz (microfone) ----------
     private fun toggleMic() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 1)
@@ -165,6 +170,7 @@ class MainActivity : AppCompatActivity() {
             show("Reconhecimento de voz indisponível neste aparelho. Use o campo de texto.")
             return
         }
+        Voice.stop()
         recognizer?.destroy()
         recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
             setRecognitionListener(object : RecognitionListener {
@@ -202,10 +208,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun send(text: String) {
-        // parar a música é imediato: não passa pelo cérebro nem pela internet
-        if (stopMusicRegex.containsMatchIn(text.trim().lowercase())) {
-            val was = stopMusic()
-            output.text = "> $text\n\n" + (if (was) "Música parada." else "Nenhuma música tocando.")
+        // parar música e voz é imediato: não passa pelo cérebro nem pela internet
+        if (stopRegex.containsMatchIn(text.trim().lowercase())) {
+            val m = stopMusic()
+            val v = Voice.stop()
+            output.text = "> $text\n\n" + (if (m || v) "Parei." else "Não tinha nada tocando nem falando.")
             status.text = "TOQUE NO MICROFONE"
             orb.level = 0f
             return
@@ -218,10 +225,24 @@ class MainActivity : AppCompatActivity() {
             output.text = "> $text\n\n$result"
             status.text = "TOQUE NO MICROFONE"
             orb.level = 0f
+            speak(result)
         }
     }
 
     private fun show(s: String) { output.text = s }
+
+    // ---------- a Aria falando ----------
+    private fun voiceError(err: String) {
+        runOnUiThread {
+            Toast.makeText(this, "Voz: $err", Toast.LENGTH_LONG).show()
+            output.text = "${output.text}\n\n[voz] $err"
+        }
+    }
+
+    private fun speak(t: String) {
+        if (!prefs.voiceEnabled) return
+        Voice.speak(this, prefs, t) { voiceError(it) }
+    }
 
     // ---------- música e notícias ----------
     private fun playIntroMusic() {
@@ -260,7 +281,11 @@ class MainActivity : AppCompatActivity() {
         output.text = "Bom dia. Buscando as notícias de hoje..."
         thread {
             val news = Gemini.news(prefs.apiKey)
-            runOnUiThread { output.text = "Notícias de hoje:\n\n$news"; status.text = "TOQUE NO MICROFONE" }
+            runOnUiThread {
+                output.text = "Notícias de hoje:\n\n$news"
+                status.text = "TOQUE NO MICROFONE"
+                speak("Notícias de hoje. $news")
+            }
         }
     }
 
@@ -282,13 +307,59 @@ class MainActivity : AppCompatActivity() {
             text = "Escolher música de abertura"
             setOnClickListener { pickMusic.launch(arrayOf("audio/*")) }
         }
+
+        // voz da Aria
+        var provider = prefs.voiceProvider
+        fun providerName() = if (provider == "fish") "Fish Audio" else "ElevenLabs"
+        val voiceSwitch = SwitchCompat(this).apply {
+            text = "Aria fala (voz)"
+            isChecked = prefs.voiceEnabled
+            setPadding(0, 24, 0, 24)
+            setOnCheckedChangeListener { _, on -> prefs.voiceEnabled = on }
+        }
+        val vKey = EditText(this).apply {
+            hint = "Chave de API da voz"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val vId = EditText(this).apply {
+            hint = "ID da voz"
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        fun loadVoice() { vKey.setText(prefs.voiceKey(provider)); vId.setText(prefs.voiceId(provider)) }
+        fun saveVoice() { prefs.setVoice(provider, vKey.text.toString(), vId.text.toString()) }
+        loadVoice()
+        val providerBtn = Button(this).apply {
+            text = "Provedor de voz: ${providerName()}"
+            setOnClickListener {
+                saveVoice()
+                provider = if (provider == "fish") "eleven" else "fish"
+                text = "Provedor de voz: ${providerName()}"
+                loadVoice()
+            }
+        }
+        val testBtn = Button(this).apply {
+            text = "Testar voz"
+            setOnClickListener {
+                saveVoice()
+                prefs.voiceProvider = provider
+                Voice.speak(this@MainActivity, prefs, "Olá, eu sou a Aria. Esta é a minha voz.") { voiceError(it) }
+            }
+        }
+
         val access = Button(this).apply {
             text = "Ativar acessibilidade"
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         }
-        box.addView(key); box.addView(musicSwitch); box.addView(music); box.addView(access)
-        AlertDialog.Builder(this).setTitle("Configurações").setView(box)
-            .setPositiveButton("Salvar") { _, _ -> prefs.apiKey = key.text.toString() }
+        box.addView(key); box.addView(musicSwitch); box.addView(music)
+        box.addView(voiceSwitch); box.addView(providerBtn); box.addView(vKey); box.addView(vId); box.addView(testBtn)
+        box.addView(access)
+        AlertDialog.Builder(this).setTitle("Configurações")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Salvar") { _, _ ->
+                saveVoice()
+                prefs.voiceProvider = provider
+                prefs.apiKey = key.text.toString()
+            }
             .setNegativeButton("Fechar", null).show()
     }
 
@@ -296,5 +367,6 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         recognizer?.destroy()
         stopMusic()
+        Voice.stop()
     }
 }
