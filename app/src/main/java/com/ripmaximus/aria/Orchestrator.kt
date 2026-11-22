@@ -18,7 +18,18 @@ class Orchestrator(
 ) {
     private val main = Handler(Looper.getMainLooper())
 
+    // "manda mensagem pra mãe" -> pergunta o que dizer e usa a próxima fala como mensagem
+    @Volatile private var pendingTo: String? = null
+    @Volatile private var pendingAt = 0L
+
+    fun awaitingMessage(): Boolean =
+        pendingTo != null && System.currentTimeMillis() - pendingAt < 20000
+
     private val cancelRe = Regex("^(cancela\\w*|para tudo|pare tudo|para de fazer isso)[.!]?$")
+    private val askMsgRe = Regex(
+        "^(?:mand\\w*|envi\\w*)\\s+(?:uma?\\s+)?(?:mensagem|msg|zap)\\s+(?:no\\s+(?:whatsapp|zap)\\s+)?(?:pr[oa]|para)\\s+(?:o\\s+|a\\s+)?(.+)$",
+        RegexOption.IGNORE_CASE
+    )
     private val appThenSearch = Regex(
         "^(?:abr\\w*|entr\\w*)\\s+(?:no\\s+|na\\s+|o\\s+|a\\s+)?(.+?)\\s+e\\s+(?:pesquis|busc|procur|toc|coloc|reproduz|ouv)\\w*"
     )
@@ -35,36 +46,31 @@ class Orchestrator(
 
     /** Resolve em segundo plano e devolve o texto na thread principal. */
     fun handle(command: String, onResult: (String) -> Unit) {
-        if (cancelRe.containsMatchIn(command.trim().lowercase())) {
+        val low = command.trim().lowercase()
+        if (cancelRe.containsMatchIn(low)) {
             Agent.cancelled = true
+            pendingTo = null
             onResult("Cancelando...")
             return
+        }
+        val to = pendingTo
+        if (to != null) {
+            pendingTo = null
+            if (System.currentTimeMillis() - pendingAt < 20000) {
+                thread {
+                    val r = Phone.whatsapp(ctx, to, command.trim())
+                    main.post { onResult(r) }
+                }
+                return
+            }
         }
         thread {
             val screen = AriaAccessibilityService.instance?.readScreen().orEmpty().take(1500)
             val action = brain.decide(command, screen, memory.recent(10))
-            val result = if (wantsAgent(command, action)) runAgent(command) else run(action)
-            memory.add("$command -> $result")
-            main.post { onResult(result) }
-        }
-    }
 
-    private fun runAgent(goal: String): String =
-        Agent.run(ctx, prefs.apiKey, goal) { step ->
-            main.post { Toast.makeText(ctx, step, Toast.LENGTH_SHORT).show() }
-        }
-
-    private fun run(a: Action): String = when (a) {
-        is Action.Search -> {
-            val q = URLEncoder.encode(a.query, "UTF-8")
-            val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$q"))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            ctx.startActivity(i)
-            "Pesquisando \"${a.query}\" no Google"
-        }
-        is Action.Ask -> Gemini.ask(prefs.apiKey, a.question)
-        Action.News -> Gemini.news(prefs.apiKey)
-        is Action.Sequence -> a.steps.joinToString("\n") { run(it) }
-        else -> Tools.execute(ctx, a)
-    }
-}
+            val ask = if (action is Action.Ask)
+                askMsgRe.find(command.trim().trimEnd('.', '!', '?')) else null
+            if (ask != null) {
+                val name = ask.groupValues[1].trim()
+                pendingTo = name
+                pendingAt = System.curr
