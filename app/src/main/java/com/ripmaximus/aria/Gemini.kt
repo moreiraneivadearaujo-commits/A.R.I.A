@@ -12,19 +12,46 @@ object Gemini {
     /** Chamar sempre em thread de fundo. */
     fun ask(apiKey: String, prompt: String, useSearch: Boolean = false): String {
         if (apiKey.isBlank()) return "Cole sua chave do Google nas configurações primeiro."
-        var last = ""
+        val errs = mutableListOf<String>()
         for (m in MODELS) {
             val (code, text) = call(apiKey, m, prompt, useSearch)
             if (code in 200..299) return text
-            if (code == -1) { last = text; continue }
+            if (code == -1) { errs.add(text); continue }
             if (text.contains("API key not valid")) return "Chave inválida. Confere se colou ela inteira."
-            last = "Erro $code do Google (modelo $m)."
+            errs.add("Erro $code ($m)")
         }
-        return last
+        return errs.joinToString("\n")
     }
 
-    fun news(apiKey: String): String =
-        ask(apiKey, "Me dê as 5 principais notícias de hoje no Brasil e no mundo, uma frase curta cada.", useSearch = true)
+    /** Notícias: manchetes reais do Google Notícias; se falhar, pede pro Gemini com busca. */
+    fun news(apiKey: String): String {
+        val rss = rssNews()
+        if (rss.isNotBlank()) return rss
+        return ask(apiKey, "Me dê as 5 principais notícias de hoje no Brasil e no mundo, uma frase curta cada.", useSearch = true)
+    }
+
+    private fun rssNews(): String {
+        return try {
+            val conn = URL("https://news.google.com/rss?hl=pt-BR&gl=BR&ceid=BR:pt-419")
+                .openConnection() as HttpURLConnection
+            conn.connectTimeout = 10000
+            conn.readTimeout = 15000
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0")
+            val xml = conn.inputStream.bufferedReader().readText()
+            val titles = Regex("<item>.*?<title>(.*?)</title>", RegexOption.DOT_MATCHES_ALL)
+                .findAll(xml)
+                .map {
+                    it.groupValues[1]
+                        .replace("<![CDATA[", "").replace("]]>", "")
+                        .replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'")
+                        .trim()
+                }
+                .take(7).toList()
+            titles.mapIndexed { i, t -> "${i + 1}. $t" }.joinToString("\n\n")
+        } catch (e: Exception) {
+            ""
+        }
+    }
 
     private fun call(apiKey: String, model: String, prompt: String, useSearch: Boolean): Pair<Int, String> {
         return try {
