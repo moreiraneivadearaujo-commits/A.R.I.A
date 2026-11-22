@@ -19,6 +19,12 @@ sealed class Action {
     data class Ask(val question: String) : Action()
     object News : Action()
     data class Sequence(val steps: List<Action>) : Action()
+    data class Whatsapp(val name: String, val text: String) : Action()
+    data class Call(val who: String) : Action()
+    data class Flashlight(val on: Boolean) : Action()
+    data class Volume(val mode: String, val percent: Int = 0) : Action()
+    data class Timer(val seconds: Int) : Action()
+    object TimeNow : Action()
 }
 
 object Tools {
@@ -38,6 +44,12 @@ object Tools {
             Action.Home -> { svc!!.home(); "Fui pro início" }
             Action.ReadScreen -> svc!!.readScreen().ifBlank { "Tela sem texto" }.take(1500)
             is Action.Scroll -> { svc!!.scroll(a.down); if (a.down) "Rolei pra baixo" else "Rolei pra cima" }
+            is Action.Whatsapp -> Phone.whatsapp(ctx, a.name, a.text)
+            is Action.Call -> Phone.call(ctx, a.who)
+            is Action.Flashlight -> Phone.flashlight(ctx, a.on)
+            is Action.Volume -> Phone.volume(ctx, a.mode, a.percent)
+            is Action.Timer -> Phone.timer(ctx, a.seconds)
+            Action.TimeNow -> Phone.timeNow()
             is Action.Search, is Action.Ask, Action.News, is Action.Sequence -> "Ação tratada pelo orquestrador"
         }
     }
