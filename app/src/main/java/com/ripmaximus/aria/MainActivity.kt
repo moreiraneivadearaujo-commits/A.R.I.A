@@ -1,37 +1,257 @@
 package com.ripmaximus.aria
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
+
+    private val purple = Color.rgb(176, 96, 255)
+    private lateinit var prefs: Prefs
+    private lateinit var orchestrator: Orchestrator
+    private lateinit var orb: AriaOrbView
+    private lateinit var output: TextView
+    private lateinit var status: TextView
+    private lateinit var mic: Button
+    private var recognizer: SpeechRecognizer? = null
+    private var listening = false
+    private var player: MediaPlayer? = null
+
+    private val pickMusic = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            prefs.musicUri = uri.toString()
+            show("Música de abertura salva.")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val orchestrator = Orchestrator(this, RuleBrain(), Memory(this))
+        prefs = Prefs(this)
+        orchestrator = Orchestrator(this, RuleBrain(), Memory(this), prefs)
 
-        val log = TextView(this).apply { text = "Aria pronta. Ative a acessibilidade e mande um comando." }
-        val input = EditText(this).apply { hint = "ex: abrir whatsapp" }
-        val send = Button(this).apply { text = "Enviar" }
-        val access = Button(this).apply { text = "Ativar acessibilidade" }
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(8, 5, 16)) }
+        root.addView(buildMain())
 
-        send.setOnClickListener {
-            val cmd = input.text.toString()
-            if (cmd.isNotBlank()) {
-                log.text = "> $cmd\n${orchestrator.handle(cmd)}\n\n${log.text}"
-                input.text.clear()
+        val splash = SplashView(this)
+        splash.onDone = {
+            root.removeView(splash)
+            dailyNewsIfNeeded()
+        }
+        root.addView(splash)
+        setContentView(root)
+        playIntroMusic()
+    }
+
+    private fun buildMain(): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(40, 90, 40, 40)
+        }
+
+        val top = FrameLayout(this)
+        val logo = TextView(this).apply {
+            text = "A.R.I.A"
+            setTextColor(purple)
+            textSize = 20f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setShadowLayer(16f, 0f, 0f, purple)
+            letterSpacing = 0.15f
+        }
+        val cfg = TextView(this).apply {
+            text = "⚙"
+            setTextColor(purple)
+            textSize = 24f
+            setOnClickListener { showSettings() }
+        }
+        top.addView(logo, FrameLayout.LayoutParams(-2, -2, Gravity.START or Gravity.CENTER_VERTICAL))
+        top.addView(cfg, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL))
+        col.addView(top, LinearLayout.LayoutParams(-1, -2))
+
+        orb = AriaOrbView(this)
+        col.addView(orb, LinearLayout.LayoutParams(-1, 0, 1.1f))
+
+        status = TextView(this).apply {
+            text = "TOQUE NO MICROFONE"
+            setTextColor(Color.argb(160, 200, 170, 255))
+            textSize = 12f
+            gravity = Gravity.CENTER
+            letterSpacing = 0.2f
+        }
+        col.addView(status, LinearLayout.LayoutParams(-1, -2))
+
+        output = TextView(this).apply {
+            text = "Pronta."
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            setPadding(8, 20, 8, 20)
+        }
+        val sv = ScrollView(this).apply { addView(output) }
+        col.addView(sv, LinearLayout.LayoutParams(-1, 0, 0.9f))
+
+        mic = Button(this).apply {
+            text = "🎤"
+            textSize = 28f
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.argb(180, 120, 50, 220))
+                setStroke(4, purple)
+            }
+            setOnClickListener { toggleMic() }
+        }
+        col.addView(mic, LinearLayout.LayoutParams(190, 190).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = 10 })
+
+        val type = EditText(this).apply {
+            hint = "ou digite aqui"
+            setHintTextColor(Color.argb(120, 200, 170, 255))
+            setTextColor(Color.WHITE)
+            inputType = InputType.TYPE_CLASS_TEXT
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEND
+            setOnEditorActionListener { v, _, _ ->
+                val s = v.text.toString()
+                if (s.isNotBlank()) { send(s); v.text = "" }
+                true
             }
         }
-        access.setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        col.addView(type, LinearLayout.LayoutParams(-1, -2))
+        return col
+    }
 
-        setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(48, 96, 48, 48)
-            addView(access); addView(input); addView(send); addView(log)
+    // ---------- voz ----------
+    private fun toggleMic() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+            return
+        }
+        if (listening) { recognizer?.stopListening(); return }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            show("Reconhecimento de voz indisponível neste aparelho. Use o campo de texto.")
+            return
+        }
+        recognizer?.destroy()
+        recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(p: Bundle?) { listening = true; orb.level = 1f; status.text = "OUVINDO..." }
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rms: Float) { orb.level = (0.4f + (rms.coerceIn(0f, 10f) / 10f) * 0.6f) }
+                override fun onBufferReceived(b: ByteArray?) {}
+                override fun onEndOfSpeech() { listening = false; status.text = "PROCESSANDO..." }
+                override fun onError(e: Int) { listening = false; orb.level = 0f; status.text = "NÃO ENTENDI, TENTE DE NOVO" }
+                override fun onPartialResults(p: Bundle?) {}
+                override fun onEvent(t: Int, p: Bundle?) {}
+                override fun onResults(r: Bundle?) {
+                    listening = false
+                    val text = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    if (text.isNullOrBlank()) { orb.level = 0f; status.text = "NÃO ENTENDI"; return }
+                    send(text)
+                }
+            })
+        }
+        recognizer?.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
         })
+    }
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
+        super.onRequestPermissionsResult(code, perms, res)
+        if (code == 1 && res.firstOrNull() == PackageManager.PERMISSION_GRANTED) toggleMic()
+    }
+
+    private fun send(text: String) {
+        output.text = "> $text\n\n..."
+        status.text = "TRABALHANDO..."
+        orb.level = 0.7f
+        orchestrator.handle(text) { result ->
+            output.text = "> $text\n\n$result"
+            status.text = "TOQUE NO MICROFONE"
+            orb.level = 0f
+        }
+    }
+
+    private fun show(s: String) { output.text = s }
+
+    // ---------- música e notícias ----------
+    private fun playIntroMusic() {
+        val u = prefs.musicUri
+        if (u.isBlank()) return
+        try {
+            player = MediaPlayer().apply {
+                setDataSource(this@MainActivity, Uri.parse(u))
+                prepare()
+                start()
+            }
+        } catch (e: Exception) { /* sem música, abre em silêncio */ }
+    }
+
+    private fun dailyNewsIfNeeded() {
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        if (prefs.apiKey.isBlank() || prefs.lastNewsDay == today) return
+        prefs.lastNewsDay = today
+        status.text = "BUSCANDO AS NOTÍCIAS DE HOJE..."
+        output.text = "Bom dia. Buscando as notícias de hoje..."
+        thread {
+            val news = Gemini.news(prefs.apiKey)
+            runOnUiThread { output.text = "Notícias de hoje:\n\n$news"; status.text = "TOQUE NO MICROFONE" }
+        }
+    }
+
+    // ---------- configurações ----------
+    private fun showSettings() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 24, 48, 0) }
+        val key = EditText(this).apply {
+            hint = "Chave de API do Google (Gemini)"
+            setText(prefs.apiKey)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val music = Button(this).apply {
+            text = "Escolher música de abertura"
+            setOnClickListener { pickMusic.launch(arrayOf("audio/*")) }
+        }
+        val access = Button(this).apply {
+            text = "Ativar acessibilidade"
+            setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        }
+        box.addView(key); box.addView(music); box.addView(access)
+        AlertDialog.Builder(this).setTitle("Configurações").setView(box)
+            .setPositiveButton("Salvar") { _, _ -> prefs.apiKey = key.text.toString() }
+            .setNegativeButton("Fechar", null).show()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        recognizer?.destroy()
+        player?.release()
     }
 }

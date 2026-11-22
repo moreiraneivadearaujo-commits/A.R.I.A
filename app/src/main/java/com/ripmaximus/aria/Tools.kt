@@ -15,6 +15,10 @@ sealed class Action {
     object Home : Action()
     object ReadScreen : Action()
     data class Scroll(val down: Boolean) : Action()
+    data class Search(val query: String) : Action()
+    data class Ask(val question: String) : Action()
+    object News : Action()
+    data class Sequence(val steps: List<Action>) : Action()
 }
 
 object Tools {
@@ -34,6 +38,7 @@ object Tools {
             Action.Home -> { svc!!.home(); "Fui pro início" }
             Action.ReadScreen -> svc!!.readScreen().ifBlank { "Tela sem texto" }.take(1500)
             is Action.Scroll -> { svc!!.scroll(a.down); if (a.down) "Rolei pra baixo" else "Rolei pra cima" }
+            is Action.Search, is Action.Ask, Action.News, is Action.Sequence -> "Ação tratada pelo orquestrador"
         }
     }
 

@@ -5,16 +5,28 @@ interface Brain {
     fun decide(command: String, screen: String, memory: String): Action
 }
 
-/** Versão 0: entende comandos simples por regras, sem modelo. Já funciona no A22. */
+/** Entende comandos por regras. Tudo que não reconhece vira pergunta pro Gemini. */
 class RuleBrain : Brain {
+
     override fun decide(command: String, screen: String, memory: String): Action {
-        val c = command.trim().lowercase()
+        val c = command.trim().lowercase().trimEnd('.', '!', '?')
+
+        // composto: "abra o google e pesquise roblox"
+        val comp = Regex("^(?:abr\\w*|abre)\\s+(?:o |a )?(.+?)\\s+e\\s+(?:pesquis\\w*|busc\\w*|procur\\w*)(?:\\s+por)?\\s+(.+)$").find(c)
+        if (comp != null) {
+            val q = comp.groupValues[2].trim()
+            return Action.Sequence(listOf(Action.Search(q)))
+        }
+
         return when {
+            c.contains("notícia") || c.contains("noticia") -> Action.News
+            Regex("^(pesquis\\w*|busc\\w*|procur\\w*)(\\s+por)?\\s+").containsMatchIn(c) ->
+                Action.Search(c.replace(Regex("^(pesquis\\w*|busc\\w*|procur\\w*)(\\s+por)?\\s+"), "").trim())
             c.startsWith("abr") -> Action.OpenApp(c.substringAfter(" ").trim().removePrefix("o ").removePrefix("a "))
             c.startsWith("clic") || c.startsWith("toc") -> Action.Click(c.substringAfter(" em ", c.substringAfter(" ")).trim())
             c.startsWith("digit") || c.startsWith("escrev") -> Action.Type(command.substringAfter(" ").trim())
             c.contains("volt") -> Action.Back
-            c.contains("início") || c.contains("inicio") || c.contains("home") -> Action.Home
+            c.contains("início") || c.contains("inicio") || c == "home" -> Action.Home
             c.contains("ler a tela") || c.contains("o que tem na tela") -> Action.ReadScreen
             c.contains("rola") && c.contains("cima") -> Action.Scroll(false)
             c.contains("rola") -> Action.Scroll(true)
@@ -23,10 +35,7 @@ class RuleBrain : Brain {
                 if (m != null) Action.Alarm(m.groupValues[1].toInt(), m.groupValues[2].ifEmpty { "0" }.toInt())
                 else Action.Say("Pra que horas?")
             }
-            else -> Action.Say("Ainda não entendi: \"$command\"")
+            else -> Action.Ask(command)
         }
     }
 }
-
-// Próximo passo: class LocalLlmBrain : Brain, usando MediaPipe LLM Inference com um modelo
-// pequeno (Gemma 1B / Qwen 0.5B quantizado). Ele recebe command+screen+memory e devolve a Action.
