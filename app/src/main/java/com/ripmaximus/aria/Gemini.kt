@@ -16,7 +16,7 @@ object Gemini {
         for (m in MODELS) {
             val (code, text) = call(apiKey, m, prompt, useSearch)
             if (code in 200..299) return text
-            if (code == -1) return text
+            if (code == -1) { last = text; continue }
             if (text.contains("API key not valid")) return "Chave inválida. Confere se colou ela inteira."
             last = "Erro $code do Google (modelo $m)."
         }
@@ -34,7 +34,7 @@ object Gemini {
             conn.setRequestProperty("Content-Type", "application/json")
             conn.setRequestProperty("x-goog-api-key", apiKey)
             conn.connectTimeout = 15000
-            conn.readTimeout = 30000
+            conn.readTimeout = 40000
             conn.doOutput = true
 
             val body = JSONObject().apply {
