@@ -24,6 +24,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import java.text.SimpleDateFormat
@@ -43,6 +44,11 @@ class MainActivity : AppCompatActivity() {
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
     private var player: MediaPlayer? = null
+
+    // "para a música", "desliga o som", "chega", "silêncio"...
+    private val stopMusicRegex = Regex(
+        "(par\\w*|desliga\\w*|cort\\w*|tir\\w*|mut\\w*)\\s+(a\\s+|o\\s+)?(m[uú]sica|som)|^(chega|sil[eê]ncio)[.!]?$"
+    )
 
     private val pickMusic = registerForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
@@ -162,18 +168,24 @@ class MainActivity : AppCompatActivity() {
         recognizer?.destroy()
         recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
             setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(p: Bundle?) { listening = true; orb.level = 1f; status.text = "OUVINDO..." }
+                override fun onReadyForSpeech(p: Bundle?) {
+                    listening = true; orb.level = 1f; status.text = "OUVINDO..."
+                    duckMusic(true)
+                }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rms: Float) { orb.level = (0.4f + (rms.coerceIn(0f, 10f) / 10f) * 0.6f) }
                 override fun onBufferReceived(b: ByteArray?) {}
                 override fun onEndOfSpeech() { listening = false; status.text = "PROCESSANDO..." }
-                override fun onError(e: Int) { listening = false; orb.level = 0f; status.text = "NÃO ENTENDI, TENTE DE NOVO" }
+                override fun onError(e: Int) {
+                    listening = false; orb.level = 0f; status.text = "NÃO ENTENDI, TENTE DE NOVO"
+                    duckMusic(false)
+                }
                 override fun onPartialResults(p: Bundle?) {}
                 override fun onEvent(t: Int, p: Bundle?) {}
                 override fun onResults(r: Bundle?) {
                     listening = false
                     val text = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                    if (text.isNullOrBlank()) { orb.level = 0f; status.text = "NÃO ENTENDI"; return }
+                    if (text.isNullOrBlank()) { orb.level = 0f; status.text = "NÃO ENTENDI"; duckMusic(false); return }
                     send(text)
                 }
             })
@@ -190,6 +202,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun send(text: String) {
+        // parar a música é imediato: não passa pelo cérebro nem pela internet
+        if (stopMusicRegex.containsMatchIn(text.trim().lowercase())) {
+            val was = stopMusic()
+            output.text = "> $text\n\n" + (if (was) "Música parada." else "Nenhuma música tocando.")
+            status.text = "TOQUE NO MICROFONE"
+            orb.level = 0f
+            return
+        }
+        duckMusic(false)
         output.text = "> $text\n\n..."
         status.text = "TRABALHANDO..."
         orb.level = 0.7f
@@ -205,14 +226,30 @@ class MainActivity : AppCompatActivity() {
     // ---------- música e notícias ----------
     private fun playIntroMusic() {
         val u = prefs.musicUri
-        if (u.isBlank()) return
+        if (u.isBlank() || !prefs.musicEnabled) return
         try {
             player = MediaPlayer().apply {
                 setDataSource(this@MainActivity, Uri.parse(u))
+                setOnCompletionListener { mp -> mp.release(); if (player === mp) player = null }
                 prepare()
                 start()
             }
-        } catch (e: Exception) { /* sem música, abre em silêncio */ }
+        } catch (e: Exception) { player = null }
+    }
+
+    /** Para a música na hora. Devolve false se não tinha nada tocando. */
+    private fun stopMusic(): Boolean {
+        val p = player ?: return false
+        player = null
+        try { if (p.isPlaying) p.stop() } catch (e: Exception) { }
+        try { p.release() } catch (e: Exception) { }
+        return true
+    }
+
+    /** Abaixa a música enquanto a Aria escuta, pra ela te ouvir. */
+    private fun duckMusic(on: Boolean) {
+        val v = if (on) 0.15f else 1f
+        try { player?.setVolume(v, v) } catch (e: Exception) { }
     }
 
     private fun dailyNewsIfNeeded() {
@@ -235,6 +272,12 @@ class MainActivity : AppCompatActivity() {
             setText(prefs.apiKey)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
+        val musicSwitch = SwitchCompat(this).apply {
+            text = "Tocar música na abertura"
+            isChecked = prefs.musicEnabled
+            setPadding(0, 24, 0, 24)
+            setOnCheckedChangeListener { _, on -> prefs.musicEnabled = on }
+        }
         val music = Button(this).apply {
             text = "Escolher música de abertura"
             setOnClickListener { pickMusic.launch(arrayOf("audio/*")) }
@@ -243,7 +286,7 @@ class MainActivity : AppCompatActivity() {
             text = "Ativar acessibilidade"
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         }
-        box.addView(key); box.addView(music); box.addView(access)
+        box.addView(key); box.addView(musicSwitch); box.addView(music); box.addView(access)
         AlertDialog.Builder(this).setTitle("Configurações").setView(box)
             .setPositiveButton("Salvar") { _, _ -> prefs.apiKey = key.text.toString() }
             .setNegativeButton("Fechar", null).show()
@@ -252,6 +295,6 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         recognizer?.destroy()
-        player?.release()
+        stopMusic()
     }
 }
