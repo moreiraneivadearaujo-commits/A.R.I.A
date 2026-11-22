@@ -17,15 +17,3 @@ class Prefs(ctx: Context) {
     var lastNewsDay: String
         get() = sp.getString("lastNewsDay", "") ?: ""
         set(v) { sp.edit().putString("lastNewsDay", v).apply() }
-    var voiceEnabled: Boolean
-        get() = sp.getBoolean("voiceEnabled", false)
-        set(v) { sp.edit().putBoolean("voiceEnabled", v).apply() }
-    var voiceProvider: String
-        get() = sp.getString("voiceProvider", "eleven") ?: "eleven"
-        set(v) { sp.edit().putString("voiceProvider", v).apply() }
-    fun voiceKey(p: String): String = sp.getString("voiceKey_$p", "") ?: ""
-    fun voiceId(p: String): String = sp.getString("voiceId_$p", "") ?: ""
-    fun setVoice(p: String, key: String, id: String) {
-        sp.edit().putString("voiceKey_$p", key.trim()).putString("voiceId_$p", id.trim()).apply()
-    }
-}
