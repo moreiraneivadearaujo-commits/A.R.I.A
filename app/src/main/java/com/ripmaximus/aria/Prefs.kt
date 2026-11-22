@@ -11,6 +11,9 @@ class Prefs(ctx: Context) {
     var musicUri: String
         get() = sp.getString("musicUri", "") ?: ""
         set(v) { sp.edit().putString("musicUri", v).apply() }
+    var musicEnabled: Boolean
+        get() = sp.getBoolean("musicEnabled", true)
+        set(v) { sp.edit().putBoolean("musicEnabled", v).apply() }
     var lastNewsDay: String
         get() = sp.getString("lastNewsDay", "") ?: ""
         set(v) { sp.edit().putString("lastNewsDay", v).apply() }
