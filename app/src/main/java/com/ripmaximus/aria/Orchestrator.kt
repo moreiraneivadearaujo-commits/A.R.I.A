@@ -73,4 +73,33 @@ class Orchestrator(
             if (ask != null) {
                 val name = ask.groupValues[1].trim()
                 pendingTo = name
-                pendingAt = System.curr
+                pendingAt = System.currentTimeMillis()
+                main.post { onResult("O que eu digo pra $name? Fale a mensagem.") }
+                return@thread
+            }
+
+            val result = if (wantsAgent(command, action)) runAgent(command) else run(action)
+            memory.add("$command -> $result")
+            main.post { onResult(result) }
+        }
+    }
+
+    private fun runAgent(goal: String): String =
+        Agent.run(ctx, prefs.apiKey, goal) { step ->
+            main.post { Toast.makeText(ctx, step, Toast.LENGTH_SHORT).show() }
+        }
+
+    private fun run(a: Action): String = when (a) {
+        is Action.Search -> {
+            val q = URLEncoder.encode(a.query, "UTF-8")
+            val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$q"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(i)
+            "Pesquisando \"${a.query}\" no Google"
+        }
+        is Action.Ask -> Gemini.ask(prefs.apiKey, a.question)
+        Action.News -> Gemini.news(prefs.apiKey)
+        is Action.Sequence -> a.steps.joinToString("\n") { run(it) }
+        else -> Tools.execute(ctx, a)
+    }
+}
