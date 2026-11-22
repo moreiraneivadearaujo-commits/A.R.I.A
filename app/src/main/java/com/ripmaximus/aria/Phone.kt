@@ -22,7 +22,7 @@ import java.util.Locale
 /** Atalhos do celular: WhatsApp, ligar, lanterna, volume, timer, hora. */
 object Phone {
 
-    private const val WA_VOICE = "vnd.android.cursor.item/vnd.com.whatsapp.voip.call"
+    private val CALL_LABELS = listOf("Chamada de voz", "Ligação de voz", "Chamada de áudio", "Voice call", "Ligar")
 
     private class Contact(val name: String, val number: String)
 
@@ -65,6 +65,15 @@ object Phone {
         return Pair(null, "Achei mais de um: ${names.take(4).joinToString(", ")}. Fala o nome completo.")
     }
 
+    /** Igual ao pick, mas "minha mãe" também acha o contato "Mãe". */
+    private fun pickSmart(ctx: Context, who: String): Pair<Contact?, String> {
+        val first = pick(ctx, who)
+        val short = who.replace(Regex("^(minha|meu)\\s+", RegexOption.IGNORE_CASE), "")
+        if (first.first != null || short == who) return first
+        val second = pick(ctx, short)
+        return if (second.first != null) second else first
+    }
+
     private fun waNumber(raw: String): String {
         val d = raw.filter { it.isDigit() }
         if (raw.trim().startsWith("+")) return d
@@ -87,8 +96,13 @@ object Phone {
         return false
     }
 
+    /** Textos que a Aria enxerga na tela agora (pra descobrir o nome dos botões). */
+    private fun seen(): String =
+        AriaAccessibilityService.instance?.readScreen().orEmpty().lines()
+            .filter { it.isNotBlank() }.take(30).joinToString(" | ")
+
     fun whatsapp(ctx: Context, name: String, text: String): String {
-        val (c, problem) = pick(ctx, name)
+        val (c, problem) = pickSmart(ctx, name)
         if (c == null) return problem
         val msg = URLEncoder.encode(text, "UTF-8").replace("+", "%20")
         try {
@@ -108,67 +122,47 @@ object Phone {
         else "Abri a conversa com ${c.name} com a mensagem pronta. Toque em enviar."
     }
 
-    /** Contatos que têm WhatsApp (id, nome) e cujo nome contém a busca. null = sem permissão. */
-    private fun findWhatsAppVoice(ctx: Context, who: String): List<Pair<Long, String>>? {
-        if (!hasContacts(ctx)) { askContactsPermission(ctx); return null }
-        val all = mutableListOf<Pair<Long, String>>()
-        ctx.contentResolver.query(
-            ContactsContract.Data.CONTENT_URI,
-            arrayOf(ContactsContract.Data._ID, ContactsContract.Data.DISPLAY_NAME),
-            "${ContactsContract.Data.MIMETYPE} = ?",
-            arrayOf(WA_VOICE), null
-        )?.use { c ->
-            while (c.moveToNext()) all.add(Pair(c.getLong(0), c.getString(1) ?: ""))
-        }
-        val tries = listOf(who, who.replace(Regex("^(minha|meu)\\s+", RegexOption.IGNORE_CASE), "")).distinct()
-        for (q in tries) {
-            val hit = all.filter { it.second.contains(q, ignoreCase = true) }
-            if (hit.isNotEmpty()) return hit
-        }
-        return emptyList()
-    }
-
-    private fun dial(ctx: Context, number: String, label: String, prefix: String = ""): String {
+    private fun dial(ctx: Context, number: String, label: String): String {
         ctx.startActivity(
             Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(number))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
-        return "${prefix}Abri a discagem pra $label. Toque em ligar."
+        return "Abri a discagem pra $label. Toque em ligar."
     }
 
+    /** Número digitado (ex: 190) vai pra discagem; nome vira chamada de voz no WhatsApp. */
     fun call(ctx: Context, who: String): String {
         val onlyDigits = who.filter { it.isDigit() }
         if (onlyDigits.length >= 3 && who.all { it.isDigit() || it == ' ' || it == '-' }) {
             return dial(ctx, onlyDigits, onlyDigits)
         }
 
-        val wa = findWhatsAppVoice(ctx, who)
-            ?: return "Preciso da permissão de contatos. Autorize e repita o comando."
-        if (wa.isNotEmpty()) {
-            val short = who.replace(Regex("^(minha|meu)\\s+", RegexOption.IGNORE_CASE), "")
-            val names = wa.map { it.second }.distinct()
-            val chosen = wa.firstOrNull { it.second.equals(who, true) || it.second.equals(short, true) }
-                ?: if (names.size == 1) wa.first() else null
-            if (chosen == null) {
-                return "Achei mais de um no WhatsApp: ${names.take(4).joinToString(", ")}. Fala o nome completo."
-            }
-            try {
-                ctx.startActivity(
-                    Intent(Intent.ACTION_VIEW)
-                        .setDataAndType(Uri.parse("content://com.android.contacts/data/${chosen.first}"), WA_VOICE)
-                        .setPackage("com.whatsapp").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
-            } catch (e: Exception) {
-                return "Não consegui abrir o WhatsApp."
-            }
-            // se o WhatsApp pedir confirmação, toca em "Ligar"
-            for (i in 1..6) { Thread.sleep(500); if (clickExact("Ligar")) break }
-            return "Ligando pelo WhatsApp pra ${chosen.second}."
+        val (c, problem) = pickSmart(ctx, who)
+        if (c == null) return problem
+
+        try {
+            ctx.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse("whatsapp://send?phone=${waNumber(c.number)}"))
+                    .setPackage("com.whatsapp").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (e: Exception) {
+            return "Não consegui abrir o WhatsApp (${e.javaClass.simpleName})."
+        }
+        if (AriaAccessibilityService.instance == null) {
+            return "Abri a conversa com ${c.name}. Ative a acessibilidade pra eu tocar em ligar."
         }
 
-        // não achou no WhatsApp: tenta a discagem normal
-        val (c, problem) = pick(ctx, who)
-        if (c == null) return problem
-        return dial(ctx, c.number, c.name, "Esse contato não está no WhatsApp. ")
+        // espera a conversa abrir e toca no botão de chamada de voz
+        var tapped = false
+        for (i in 1..14) {
+            Thread.sleep(500)
+            if (i >= 3 && CALL_LABELS.any { clickExact(it) }) { tapped = true; break }
+        }
+        if (!tapped) {
+            return "Abri a conversa com ${c.name}, mas não achei o botão de ligar.\nVi na tela: ${seen()}"
+        }
+        // se o WhatsApp pedir confirmação, toca em "Ligar"
+        for (i in 1..6) { Thread.sleep(500); if (clickExact("Ligar")) break }
+        return "Ligando pelo WhatsApp pra ${c.name}."
     }
 
     fun flashlight(ctx: Context, on: Boolean): String {
