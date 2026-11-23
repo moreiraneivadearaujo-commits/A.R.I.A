@@ -35,12 +35,13 @@ object Voice {
         return t
     }
 
-    fun speak(ctx: Context, prefs: Prefs, text: String, onError: (String) -> Unit) {
+    /** onDone é chamado quando a fala termina; onError, se algo der errado. */
+    fun speak(ctx: Context, prefs: Prefs, text: String, onDone: () -> Unit = {}, onError: (String) -> Unit) {
         val provider = prefs.voiceProvider
         val key = prefs.voiceKey(provider)
         val voice = prefs.voiceId(provider)
         val say = clean(text)
-        if (say.isBlank()) return
+        if (say.isBlank()) { onDone(); return }
         if (key.isBlank() || voice.isBlank()) {
             onError("Falta a chave ou o ID da voz nas configurações.")
             return
@@ -60,6 +61,7 @@ object Voice {
                     try { m.release() } catch (e: Exception) { }
                     if (player === m) player = null
                     f.delete()
+                    onDone()
                 }
                 mp.prepare()
                 player = mp

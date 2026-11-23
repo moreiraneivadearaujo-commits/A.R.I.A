@@ -23,9 +23,9 @@ class Prefs(ctx: Context) {
     var voiceProvider: String
         get() = sp.getString("voiceProvider", "eleven") ?: "eleven"
         set(v) { sp.edit().putString("voiceProvider", v).apply() }
-    var bubbleEnabled: Boolean
-        get() = sp.getBoolean("bubbleEnabled", false)
-        set(v) { sp.edit().putBoolean("bubbleEnabled", v).apply() }
+    var city: String
+        get() = sp.getString("city", "") ?: ""
+        set(v) { sp.edit().putString("city", v.trim()).apply() }
     fun voiceKey(p: String): String = sp.getString("voiceKey_$p", "") ?: ""
     fun voiceId(p: String): String = sp.getString("voiceId_$p", "") ?: ""
     fun setVoice(p: String, key: String, id: String) {
