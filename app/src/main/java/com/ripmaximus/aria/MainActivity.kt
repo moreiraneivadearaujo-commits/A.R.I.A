@@ -8,6 +8,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.RecognitionListener
@@ -81,6 +82,24 @@ class MainActivity : AppCompatActivity() {
         root.addView(splash)
         setContentView(root)
         playIntroMusic()
+        startAriaService()
+    }
+
+    private fun hasMic() =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    /** Liga o segundo plano: notificação fixa com o botão "Falar". */
+    private fun startAriaService() {
+        if (!hasMic()) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 3)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4)
+        }
+        AriaService.start(this)
     }
 
     private fun buildMain(): View {
@@ -161,7 +180,7 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- voz (microfone) ----------
     private fun toggleMic() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if (!hasMic()) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 1)
             return
         }
@@ -204,7 +223,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
         super.onRequestPermissionsResult(code, perms, res)
-        if (code == 1 && res.firstOrNull() == PackageManager.PERMISSION_GRANTED) toggleMic()
+        val ok = res.firstOrNull() == PackageManager.PERMISSION_GRANTED
+        if (code == 1 && ok) toggleMic()
+        if (code == 3 && ok) startAriaService()
     }
 
     private fun send(text: String) {
@@ -225,7 +246,7 @@ class MainActivity : AppCompatActivity() {
             output.text = "> $text\n\n$result"
             status.text = "TOQUE NO MICROFONE"
             orb.level = 0f
-            speak(result)
+            if (orchestrator.awaitingMessage()) toggleMic() else speak(result)
         }
     }
 
@@ -297,6 +318,24 @@ class MainActivity : AppCompatActivity() {
             setText(prefs.apiKey)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
+        val city = EditText(this).apply {
+            hint = "Cidade pro clima (ex: Recife)"
+            setText(prefs.city)
+            inputType = InputType.TYPE_CLASS_TEXT
+        }
+        val battery = Button(this).apply {
+            text = "Liberar bateria (não deixar o Android matar)"
+            setOnClickListener {
+                try {
+                    startActivity(
+                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+                    )
+                } catch (e: Exception) {
+                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                }
+            }
+        }
+
         val musicSwitch = SwitchCompat(this).apply {
             text = "Tocar música na abertura"
             isChecked = prefs.musicEnabled
@@ -350,7 +389,8 @@ class MainActivity : AppCompatActivity() {
             text = "Ativar acessibilidade"
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         }
-        box.addView(key); box.addView(musicSwitch); box.addView(music)
+        box.addView(key); box.addView(city); box.addView(battery)
+        box.addView(musicSwitch); box.addView(music)
         box.addView(voiceSwitch); box.addView(providerBtn); box.addView(vKey); box.addView(vId); box.addView(testBtn)
         box.addView(access)
         AlertDialog.Builder(this).setTitle("Configurações")
@@ -359,6 +399,7 @@ class MainActivity : AppCompatActivity() {
                 saveVoice()
                 prefs.voiceProvider = provider
                 prefs.apiKey = key.text.toString()
+                prefs.city = city.text.toString()
             }
             .setNegativeButton("Fechar", null).show()
     }

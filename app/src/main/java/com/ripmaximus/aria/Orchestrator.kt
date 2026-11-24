@@ -37,6 +37,18 @@ class Orchestrator(
         "^(?:agora\\s+)?(?:(?:com|no|na)\\s+.{1,30}?\\s+aberto,?\\s*)?(?:abr\\w*|entr\\w*|toc\\w*|coloc\\w*|p[oõ]e|bot[ae]|reproduz\\w*|pesquis\\w*|busc\\w*|procur\\w*|clic\\w*)\\b"
     )
 
+    // clima: "como está o clima em Recife", "vai chover amanhã?"
+    private val weatherWords = listOf(
+        "clima", "previsão do tempo", "previsao do tempo", "temperatura", "vai chover",
+        "está chovendo", "tá chovendo", "como está o tempo", "como esta o tempo"
+    )
+    private val cityRe = Regex(
+        "\\b(?:em|de|do|da|no|na|para)\\s+([\\p{L}][\\p{L}\\s'.-]*?)(?:\\s+(?:hoje|agora|amanh[ãa]|aí|ai)\\b.*)?$"
+    )
+    private val notCities = setOf("hoje", "agora", "amanhã", "amanha", "manhã", "tarde", "noite", "aqui", "aí", "ai")
+
+    private fun isWeather(low: String) = weatherWords.any { low.contains(it) }
+
     /** Pedidos de app que não são o atalho do Google vão pro agente. */
     private fun wantsAgent(command: String, action: Action): Boolean {
         val low = command.trim().lowercase()
@@ -63,6 +75,17 @@ class Orchestrator(
                 }
                 return
             }
+        }
+        if (isWeather(low)) {
+            val raw = low.trimEnd('.', '!', '?')
+            val c = cityRe.find(raw)?.groupValues?.get(1)?.trim().orEmpty()
+            val city = if (c.isBlank() || c in notCities) prefs.city else c
+            val tomorrow = low.contains("amanhã") || low.contains("amanha")
+            thread {
+                val r = Weather.report(city, tomorrow)
+                main.post { onResult(r) }
+            }
+            return
         }
         thread {
             val screen = AriaAccessibilityService.instance?.readScreen().orEmpty().take(1500)

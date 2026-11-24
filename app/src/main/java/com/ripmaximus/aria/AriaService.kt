@@ -103,6 +103,7 @@ class AriaService : Service() {
 
     private fun startListening() {
         ui.post {
+            show("Abrindo o microfone...")
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 session = false
                 show("Abra a Aria e dê a permissão do microfone.")
@@ -125,7 +126,7 @@ class AriaService : Service() {
                     override fun onError(e: Int) {
                         listening = false
                         session = false
-                        show("Toque em Falar para conversar")
+                        show(errorText(e))
                     }
                     override fun onPartialResults(p: Bundle?) {}
                     override fun onEvent(t: Int, p: Bundle?) {}
@@ -146,6 +147,18 @@ class AriaService : Service() {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
             })
         }
+    }
+
+    private fun errorText(code: Int): String = when (code) {
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+            "Não ouvi nada (erro 6). Se você falou, o Android pode estar bloqueando o microfone em segundo plano."
+        SpeechRecognizer.ERROR_NO_MATCH -> "Não entendi (erro 7). Toque em Falar e tente de novo."
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Sem permissão do microfone (erro 9)."
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Reconhecedor ocupado (erro 8). Tente de novo."
+        SpeechRecognizer.ERROR_AUDIO -> "Erro de áudio (erro 3)."
+        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+            "Sem internet pra reconhecer a voz (erro $code)."
+        else -> "Erro $code ao ouvir."
     }
 
     private fun process(text: String) {
