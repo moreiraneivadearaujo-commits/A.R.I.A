@@ -23,6 +23,9 @@ class Prefs(ctx: Context) {
     var voiceProvider: String
         get() = sp.getString("voiceProvider", "eleven") ?: "eleven"
         set(v) { sp.edit().putString("voiceProvider", v).apply() }
+    var loadSoundUri: String
+        get() = sp.getString("loadSoundUri", "") ?: ""
+        set(v) { sp.edit().putString("loadSoundUri", v).apply() }
     var city: String
         get() = sp.getString("city", "") ?: ""
         set(v) { sp.edit().putString("city", v.trim()).apply() }

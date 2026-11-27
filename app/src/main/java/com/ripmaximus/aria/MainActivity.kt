@@ -46,6 +46,9 @@ class MainActivity : AppCompatActivity() {
     private var recognizer: SpeechRecognizer? = null
     private var listening = false
     private var player: MediaPlayer? = null
+    private var loadPlayer: MediaPlayer? = null
+    private lateinit var splash: SplashView
+    private var splashDone = false
 
     // "para a música", "para de falar", "cala a boca", "silêncio", "chega"...
     private val stopRegex = Regex(
@@ -66,6 +69,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val pickLoadSound = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            prefs.loadSoundUri = uri.toString()
+            show("Som de carregamento salvo.")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
@@ -74,15 +87,65 @@ class MainActivity : AppCompatActivity() {
         val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(8, 5, 16)) }
         root.addView(buildMain())
 
-        val splash = SplashView(this)
-        splash.onDone = {
-            root.removeView(splash)
-            dailyNewsIfNeeded()
-        }
+        splash = SplashView(this)
+        splash.onDone = { finishSplash(root) }
         root.addView(splash)
         setContentView(root)
+        playLoadSound()
+        runChecks()
+    }
+
+    /** Só depois de carregar: música de abertura, segundo plano e notícias. */
+    private fun finishSplash(root: FrameLayout) {
+        splashDone = true
+        stopLoadSound()
+        splash.animate().alpha(0f).setDuration(450).withEndAction { root.removeView(splash) }.start()
         playIntroMusic()
         startAriaService()
+        dailyNewsIfNeeded()
+    }
+
+    /** Checagens reais mostradas na tela de carregamento. */
+    private fun runChecks() {
+        if (hasMic()) splash.report(0, "OK", true)
+        else ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 3)
+        val acc = AriaAccessibilityService.instance != null
+        splash.report(3, if (acc) "ATIVA" else "DESLIGADA", acc)
+        val key = prefs.apiKey
+        thread {
+            val net = Status.internet()
+            splash.report(1, if (net) "OK" else "SEM CONEXÃO", net)
+            when {
+                key.isBlank() -> splash.report(2, "AUSENTE", false)
+                !net -> splash.report(2, "SEM INTERNET", false)
+                else -> when (Status.key(key)) {
+                    1 -> splash.report(2, "OK", true)
+                    2 -> splash.report(2, "INVÁLIDA", false)
+                    else -> splash.report(2, "SEM RESPOSTA", false)
+                }
+            }
+        }
+    }
+
+    /** Toca o arquivo de som que você escolheu nas configurações (pode ser o próprio vídeo). */
+    private fun playLoadSound() {
+        val u = prefs.loadSoundUri
+        if (u.isBlank()) return
+        try {
+            loadPlayer = MediaPlayer().apply {
+                setDataSource(this@MainActivity, Uri.parse(u))
+                setOnCompletionListener { mp -> mp.release(); if (loadPlayer === mp) loadPlayer = null }
+                prepare()
+                start()
+            }
+        } catch (e: Exception) { loadPlayer = null }
+    }
+
+    private fun stopLoadSound() {
+        val p = loadPlayer ?: return
+        loadPlayer = null
+        try { if (p.isPlaying) p.stop() } catch (e: Exception) { }
+        try { p.release() } catch (e: Exception) { }
     }
 
     private fun hasMic() =
@@ -90,10 +153,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Liga o segundo plano: notificação fixa com o botão "Falar". */
     private fun startAriaService() {
-        if (!hasMic()) {
-            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 3)
-            return
-        }
+        if (!hasMic()) return
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -225,7 +285,10 @@ class MainActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(code, perms, res)
         val ok = res.firstOrNull() == PackageManager.PERMISSION_GRANTED
         if (code == 1 && ok) toggleMic()
-        if (code == 3 && ok) startAriaService()
+        if (code == 3) {
+            splash.report(0, if (ok) "OK" else "NEGADO", ok)
+            if (ok && splashDone) startAriaService()
+        }
     }
 
     private fun send(text: String) {
@@ -347,6 +410,11 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { pickMusic.launch(arrayOf("audio/*")) }
         }
 
+        val loadSnd = Button(this).apply {
+            text = "Escolher som de carregamento"
+            setOnClickListener { pickLoadSound.launch(arrayOf("audio/*", "video/*")) }
+        }
+
         // voz da Aria
         var provider = prefs.voiceProvider
         fun providerName() = if (provider == "fish") "Fish Audio" else "ElevenLabs"
@@ -390,7 +458,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         }
         box.addView(key); box.addView(city); box.addView(battery)
-        box.addView(musicSwitch); box.addView(music)
+        box.addView(musicSwitch); box.addView(music); box.addView(loadSnd)
         box.addView(voiceSwitch); box.addView(providerBtn); box.addView(vKey); box.addView(vId); box.addView(testBtn)
         box.addView(access)
         AlertDialog.Builder(this).setTitle("Configurações")
@@ -408,6 +476,7 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         recognizer?.destroy()
         stopMusic()
+        stopLoadSound()
         Voice.stop()
     }
 }
