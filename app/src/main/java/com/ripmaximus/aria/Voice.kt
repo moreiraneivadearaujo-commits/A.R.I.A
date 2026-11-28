@@ -27,10 +27,10 @@ object Voice {
         var t = raw.replace(Regex("https?://\\S+"), "")
             .replace(Regex("[*#_>\\[\\]`]"), "")
             .replace(Regex("\\s+"), " ").trim()
-        if (t.length > 400) {
-            val cut = t.substring(0, 400)
+        if (t.length > 1500) {
+            val cut = t.substring(0, 1500)
             val end = maxOf(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "))
-            t = if (end > 150) cut.substring(0, end + 1) else cut
+            t = if (end > 500) cut.substring(0, end + 1) else cut
         }
         return t
     }

@@ -102,7 +102,6 @@ class MainActivity : AppCompatActivity() {
         splash.animate().alpha(0f).setDuration(450).withEndAction { root.removeView(splash) }.start()
         playIntroMusic()
         startAriaService()
-        dailyNewsIfNeeded()
     }
 
     /** Checagens reais mostradas na tela de carregamento. */
@@ -453,6 +452,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val notif = Button(this).apply {
+            text = "Dar acesso às notificações (WhatsApp)"
+            setOnClickListener { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+        }
         val access = Button(this).apply {
             text = "Ativar acessibilidade"
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
@@ -460,6 +463,7 @@ class MainActivity : AppCompatActivity() {
         box.addView(key); box.addView(city); box.addView(battery)
         box.addView(musicSwitch); box.addView(music); box.addView(loadSnd)
         box.addView(voiceSwitch); box.addView(providerBtn); box.addView(vKey); box.addView(vId); box.addView(testBtn)
+        box.addView(notif)
         box.addView(access)
         AlertDialog.Builder(this).setTitle("Configurações")
             .setView(ScrollView(this).apply { addView(box) })

@@ -5,8 +5,12 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.widget.Toast
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.concurrent.thread
 
 /** Liga tudo: pergunta pro cérebro, executa a ferramenta (ou o agente) e guarda na memória. */
@@ -47,6 +51,12 @@ class Orchestrator(
     )
     private val notCities = setOf("hoje", "agora", "amanhã", "amanha", "manhã", "tarde", "noite", "aqui", "aí", "ai")
 
+    // "quem me mandou mensagem?" e cotações
+    private val notifRe = Regex(
+        "quem (?:me )?(?:mandou|enviou|chamou)|alguma mensagem|tenho mensagem|mensagens? (?:nova|novas|n[ãa]o lidas?)|notifica[çc][õo]es do whatsapp|mensagens? do whatsapp"
+    )
+    private val quotesRe = Regex("cota[çc][ãa]o|cota[çc][õo]es|d[óo]lar|\\beuro\\b|bitcoin")
+
     private fun isWeather(low: String) = weatherWords.any { low.contains(it) }
 
     /** Pedidos de app que não são o atalho do Google vão pro agente. */
@@ -56,8 +66,28 @@ class Orchestrator(
         return action is Action.Ask && agentRe.containsMatchIn(low)
     }
 
-    /** Resolve em segundo plano e devolve o texto na thread principal. */
+    /** Na primeira mensagem de cada dia, manda o resumo da manhã antes da resposta. */
     fun handle(command: String, onResult: (String) -> Unit) {
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val low = command.trim().lowercase()
+        val first = prefs.lastBriefDay != today && !awaitingMessage() && !cancelRe.containsMatchIn(low)
+        if (!first) {
+            handleInner(command, onResult)
+            return
+        }
+        prefs.lastBriefDay = today
+        thread {
+            val brief = Briefing.build(prefs)
+            main.post {
+                handleInner(command) { answer ->
+                    onResult(brief + "\n\nAgora, sobre o que você pediu: " + answer)
+                }
+            }
+        }
+    }
+
+    /** Resolve em segundo plano e devolve o texto na thread principal. */
+    private fun handleInner(command: String, onResult: (String) -> Unit) {
         val low = command.trim().lowercase()
         if (cancelRe.containsMatchIn(low)) {
             Agent.cancelled = true
@@ -83,6 +113,27 @@ class Orchestrator(
             val tomorrow = low.contains("amanhã") || low.contains("amanha")
             thread {
                 val r = Weather.report(city, tomorrow)
+                main.post { onResult(r) }
+            }
+            return
+        }
+        if (notifRe.containsMatchIn(low) && !low.startsWith("mand") && !low.startsWith("envi")) {
+            thread {
+                val r = if (!AriaNotificationListener.isEnabled(ctx)) {
+                    ctx.startActivity(
+                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                    "Preciso do acesso às notificações. Abri a tela: liga a Aria na lista e repete o pedido."
+                } else {
+                    AriaNotificationListener.report()
+                }
+                main.post { onResult(r) }
+            }
+            return
+        }
+        if (quotesRe.containsMatchIn(low)) {
+            thread {
+                val r = Quotes.report()
                 main.post { onResult(r) }
             }
             return

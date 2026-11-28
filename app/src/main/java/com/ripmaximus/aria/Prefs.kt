@@ -26,6 +26,9 @@ class Prefs(ctx: Context) {
     var loadSoundUri: String
         get() = sp.getString("loadSoundUri", "") ?: ""
         set(v) { sp.edit().putString("loadSoundUri", v).apply() }
+    var lastBriefDay: String
+        get() = sp.getString("lastBriefDay", "") ?: ""
+        set(v) { sp.edit().putString("lastBriefDay", v).apply() }
     var city: String
         get() = sp.getString("city", "") ?: ""
         set(v) { sp.edit().putString("city", v.trim()).apply() }
