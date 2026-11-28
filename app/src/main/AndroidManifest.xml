@@ -28,6 +28,15 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
         <service
+            android:name=".AriaNotificationListener"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+        <service
             android:name=".AriaAccessibilityService"
             android:exported="false"
             android:label="@string/app_name"
