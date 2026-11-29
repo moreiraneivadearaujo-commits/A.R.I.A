@@ -6,21 +6,36 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-/** Fala em voz alta com ElevenLabs ou Fish Audio. As chaves ficam só no aparelho. */
+/**
+ * Fala em voz alta com ElevenLabs ou Fish Audio. As chaves ficam só no aparelho.
+ * O texto é dividido em pedaços: o primeiro é curto e já começa a tocar enquanto os outros ainda são gerados.
+ */
 object Voice {
     @Volatile private var token = 0
+    @Volatile private var active = false
     @Volatile private var player: MediaPlayer? = null
+    @Volatile private var latch: CountDownLatch? = null
+    private val pool = Executors.newFixedThreadPool(2)
 
     /** Para na hora e cancela qualquer fala ainda sendo gerada. Devolve true se tinha algo falando. */
     fun stop(): Boolean {
+        val was = active || player != null
         token++
-        val p = player ?: return false
+        active = false
+        latch?.countDown()
+        val p = player
         player = null
-        try { if (p.isPlaying) p.stop() } catch (e: Exception) { }
-        try { p.release() } catch (e: Exception) { }
-        return true
+        if (p != null) {
+            try { if (p.isPlaying) p.stop() } catch (e: Exception) { }
+            try { p.release() } catch (e: Exception) { }
+        }
+        return was
     }
 
     private fun clean(raw: String): String {
@@ -35,39 +50,85 @@ object Voice {
         return t
     }
 
-    /** onDone é chamado quando a fala termina; onError, se algo der errado. */
-    fun speak(ctx: Context, prefs: Prefs, text: String, onDone: () -> Unit = {}, onError: (String) -> Unit) {
+    /** Frases agrupadas em pedaços; o primeiro é curto pra começar a falar mais rápido. */
+    private fun split(t: String): List<String> {
+        val out = mutableListOf<String>()
+        var cur = StringBuilder()
+        for (s in Regex("(?<=[.!?…])\\s+").split(t)) {
+            val limit = if (out.isEmpty()) 140 else 260
+            if (cur.isNotEmpty() && cur.length + s.length + 1 > limit) {
+                out.add(cur.toString())
+                cur = StringBuilder()
+            }
+            if (cur.isNotEmpty()) cur.append(' ')
+            cur.append(s)
+        }
+        if (cur.isNotEmpty()) out.add(cur.toString())
+        return out
+    }
+
+    /** onStart: a primeira parte começou a tocar. onDone: terminou de falar. onError: algo deu errado. */
+    fun speak(
+        ctx: Context,
+        prefs: Prefs,
+        text: String,
+        onStart: () -> Unit = {},
+        onDone: () -> Unit = {},
+        onError: (String) -> Unit
+    ) {
         val provider = prefs.voiceProvider
         val key = prefs.voiceKey(provider)
         val voice = prefs.voiceId(provider)
         val say = clean(text)
-        if (say.isBlank()) { onDone(); return }
+        if (say.isBlank()) { onStart(); onDone(); return }
         if (key.isBlank() || voice.isBlank()) {
             onError("Falta a chave ou o ID da voz nas configurações.")
             return
         }
         stop()
         val my = ++token
+        active = true
+        val futures = split(say).map { c ->
+            pool.submit(Callable { if (provider == "fish") fish(key, voice, c) else eleven(key, voice, c) })
+        }
         thread {
             try {
-                val audio = if (provider == "fish") fish(key, voice, say) else eleven(key, voice, say)
-                if (my != token) return@thread
-                val f = File(ctx.cacheDir, "aria_voice_$my.mp3")
-                f.writeBytes(audio)
-                if (my != token) { f.delete(); return@thread }
-                val mp = MediaPlayer()
-                mp.setDataSource(f.absolutePath)
-                mp.setOnCompletionListener { m ->
-                    try { m.release() } catch (e: Exception) { }
-                    if (player === m) player = null
-                    f.delete()
-                    onDone()
+                var started = false
+                for ((i, f) in futures.withIndex()) {
+                    if (my != token) { futures.forEach { it.cancel(true) }; return@thread }
+                    val audio = f.get()
+                    if (my != token) return@thread
+                    val file = File(ctx.cacheDir, "aria_voice_${my}_$i.mp3")
+                    file.writeBytes(audio)
+                    val done = CountDownLatch(1)
+                    latch = done
+                    val mp = MediaPlayer()
+                    mp.setDataSource(file.absolutePath)
+                    mp.setOnCompletionListener { m ->
+                        try { m.release() } catch (e: Exception) { }
+                        if (player === m) player = null
+                        file.delete()
+                        done.countDown()
+                    }
+                    mp.setOnErrorListener { m, _, _ ->
+                        try { m.release() } catch (e: Exception) { }
+                        if (player === m) player = null
+                        file.delete()
+                        done.countDown()
+                        true
+                    }
+                    mp.prepare()
+                    if (my != token) { mp.release(); file.delete(); return@thread }
+                    player = mp
+                    mp.start()
+                    if (!started) { started = true; onStart() }
+                    done.await(90, TimeUnit.SECONDS)
                 }
-                mp.prepare()
-                player = mp
-                mp.start()
+                if (my == token) onDone()
             } catch (e: Exception) {
-                onError(e.message ?: "erro desconhecido")
+                if (my == token) onError((e.cause ?: e).message ?: "erro desconhecido")
+            } finally {
+                if (my == token) active = false
             }
         }
     }

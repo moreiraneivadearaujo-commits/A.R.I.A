@@ -29,6 +29,9 @@ class Prefs(ctx: Context) {
     var lastBriefDay: String
         get() = sp.getString("lastBriefDay", "") ?: ""
         set(v) { sp.edit().putString("lastBriefDay", v).apply() }
+    var history: String
+        get() = sp.getString("history", "[]") ?: "[]"
+        set(v) { sp.edit().putString("history", v).apply() }
     var city: String
         get() = sp.getString("city", "") ?: ""
         set(v) { sp.edit().putString("city", v.trim()).apply() }

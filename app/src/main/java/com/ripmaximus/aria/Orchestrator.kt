@@ -21,6 +21,7 @@ class Orchestrator(
     private val prefs: Prefs
 ) {
     private val main = Handler(Looper.getMainLooper())
+    private val history = History(prefs)
 
     // "manda mensagem pra mãe" -> pergunta o que dizer e usa a próxima fala como mensagem
     @Volatile private var pendingTo: String? = null
@@ -30,6 +31,7 @@ class Orchestrator(
         pendingTo != null && System.currentTimeMillis() - pendingAt < 20000
 
     private val cancelRe = Regex("^(cancela\\w*|para tudo|pare tudo|para de fazer isso)[.!]?$")
+    private val forgetRe = Regex("^(?:esquece\\w*|apaga\\w*|limpa\\w*)\\s+(?:tudo|a conversa|a mem[óo]ria|o hist[óo]rico)[.!]?$")
     private val askMsgRe = Regex(
         "^(?:mand\\w*|envi\\w*)\\s+(?:uma?\\s+)?(?:mensagem|msg|zap)\\s+(?:no\\s+(?:whatsapp|zap)\\s+)?(?:pr[oa]|para)\\s+(?:o\\s+|a\\s+)?(.+)$",
         RegexOption.IGNORE_CASE
@@ -59,6 +61,11 @@ class Orchestrator(
 
     private fun isWeather(low: String) = weatherWords.any { low.contains(it) }
 
+    /** Resposta de verdade (não é mensagem de erro)? Só essas entram na memória. */
+    private fun good(r: String) =
+        !(r.startsWith("Erro ") || r.startsWith("Não consegui") || r.startsWith("Chave") ||
+            r.startsWith("Cole sua") || r.startsWith("Falta"))
+
     /** Pedidos de app que não são o atalho do Google vão pro agente. */
     private fun wantsAgent(command: String, action: Action): Boolean {
         val low = command.trim().lowercase()
@@ -77,10 +84,10 @@ class Orchestrator(
         }
         prefs.lastBriefDay = today
         thread {
-            val brief = Briefing.build(prefs)
+            val brief = try { Briefing.build(prefs) } catch (e: Throwable) { "" }
             main.post {
                 handleInner(command) { answer ->
-                    onResult(brief + "\n\nAgora, sobre o que você pediu: " + answer)
+                    onResult(if (brief.isBlank()) answer else brief + "\n\nAgora, sobre o que você pediu: " + answer)
                 }
             }
         }
@@ -100,11 +107,16 @@ class Orchestrator(
             pendingTo = null
             if (System.currentTimeMillis() - pendingAt < 20000) {
                 thread {
-                    val r = Phone.whatsapp(ctx, to, command.trim())
+                    val r = try { Phone.whatsapp(ctx, to, command.trim()) } catch (e: Throwable) { "Não consegui enviar a mensagem." }
                     main.post { onResult(r) }
                 }
                 return
             }
+        }
+        if (forgetRe.containsMatchIn(low)) {
+            history.clear()
+            onResult("Pronto, esqueci a nossa conversa.")
+            return
         }
         if (isWeather(low)) {
             val raw = low.trimEnd('.', '!', '?')
@@ -112,20 +124,25 @@ class Orchestrator(
             val city = if (c.isBlank() || c in notCities) prefs.city else c
             val tomorrow = low.contains("amanhã") || low.contains("amanha")
             thread {
-                val r = Weather.report(city, tomorrow)
+                val r = try { Weather.report(city, tomorrow) } catch (e: Throwable) { "Não consegui buscar o clima." }
+                if (good(r)) history.add(command, r)
                 main.post { onResult(r) }
             }
             return
         }
         if (notifRe.containsMatchIn(low) && !low.startsWith("mand") && !low.startsWith("envi")) {
             thread {
-                val r = if (!AriaNotificationListener.isEnabled(ctx)) {
-                    ctx.startActivity(
-                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
-                    "Preciso do acesso às notificações. Abri a tela: liga a Aria na lista e repete o pedido."
-                } else {
-                    AriaNotificationListener.report()
+                val r = try {
+                    if (!AriaNotificationListener.isEnabled(ctx)) {
+                        ctx.startActivity(
+                            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                        "Preciso do acesso às notificações. Abri a tela: liga a Aria na lista e repete o pedido."
+                    } else {
+                        AriaNotificationListener.report()
+                    }
+                } catch (e: Throwable) {
+                    "Não consegui ler as notificações."
                 }
                 main.post { onResult(r) }
             }
@@ -133,28 +150,35 @@ class Orchestrator(
         }
         if (quotesRe.containsMatchIn(low)) {
             thread {
-                val r = Quotes.report()
+                val r = try { Quotes.report() } catch (e: Throwable) { "Não consegui buscar as cotações." }
+                if (good(r)) history.add(command, r)
                 main.post { onResult(r) }
             }
             return
         }
         thread {
-            val screen = AriaAccessibilityService.instance?.readScreen().orEmpty().take(1500)
-            val action = brain.decide(command, screen, memory.recent(10))
+            try {
+                // o cérebro não precisa ler a tela: isso só atrasava a resposta
+                val action = brain.decide(command, "", memory.recent(10))
 
-            val ask = if (action is Action.Ask)
-                askMsgRe.find(command.trim().trimEnd('.', '!', '?')) else null
-            if (ask != null) {
-                val name = ask.groupValues[1].trim()
-                pendingTo = name
-                pendingAt = System.currentTimeMillis()
-                main.post { onResult("O que eu digo pra $name? Fale a mensagem.") }
-                return@thread
+                val ask = if (action is Action.Ask)
+                    askMsgRe.find(command.trim().trimEnd('.', '!', '?')) else null
+                if (ask != null) {
+                    val name = ask.groupValues[1].trim()
+                    pendingTo = name
+                    pendingAt = System.currentTimeMillis()
+                    main.post { onResult("O que eu digo pra $name? Fale a mensagem.") }
+                    return@thread
+                }
+
+                val result = if (wantsAgent(command, action)) runAgent(command) else run(action)
+                memory.add("$command -> $result")
+                if (action is Action.Ask && good(result)) history.add(command, result)
+                main.post { onResult(result) }
+            } catch (e: Throwable) {
+                // um erro aqui derrubaria o app inteiro (e a acessibilidade junto)
+                main.post { onResult("Erro inesperado: " + e.javaClass.simpleName + " " + (e.message ?: "")) }
             }
-
-            val result = if (wantsAgent(command, action)) runAgent(command) else run(action)
-            memory.add("$command -> $result")
-            main.post { onResult(result) }
         }
     }
 
@@ -171,7 +195,7 @@ class Orchestrator(
             ctx.startActivity(i)
             "Pesquisando \"${a.query}\" no Google"
         }
-        is Action.Ask -> Gemini.ask(prefs.apiKey, a.question)
+        is Action.Ask -> Gemini.chat(prefs.apiKey, history.recent(), a.question)
         Action.News -> Gemini.news(prefs.apiKey)
         is Action.Sequence -> a.steps.joinToString("\n") { run(it) }
         else -> Tools.execute(ctx, a)

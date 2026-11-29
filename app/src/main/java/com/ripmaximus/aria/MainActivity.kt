@@ -301,14 +301,33 @@ class MainActivity : AppCompatActivity() {
             return
         }
         duckMusic(false)
+        Voice.stop()
         output.text = "> $text\n\n..."
         status.text = "TRABALHANDO..."
         orb.level = 0.7f
         orchestrator.handle(text) { result ->
-            output.text = "> $text\n\n$result"
-            status.text = "TOQUE NO MICROFONE"
-            orb.level = 0f
-            if (orchestrator.awaitingMessage()) toggleMic() else speak(result)
+            var shown = false
+            val showNow: () -> Unit = {
+                if (!shown) {
+                    shown = true
+                    output.text = "> $text\n\n$result"
+                    status.text = "TOQUE NO MICROFONE"
+                    orb.level = 0f
+                }
+            }
+            if (orchestrator.awaitingMessage()) {
+                showNow()
+                toggleMic()
+            } else if (prefs.voiceEnabled) {
+                // o texto aparece na mesma hora em que a voz começa
+                window.decorView.postDelayed({ showNow() }, 6000)
+                Voice.speak(this, prefs, result, onStart = { runOnUiThread { showNow() } }) { err ->
+                    runOnUiThread { showNow() }
+                    voiceError(err)
+                }
+            } else {
+                showNow()
+            }
         }
     }
 
@@ -452,6 +471,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val crashBtn = Button(this).apply {
+            text = "Ver último erro do app"
+            setOnClickListener { showLastError() }
+        }
         val notif = Button(this).apply {
             text = "Dar acesso às notificações (WhatsApp)"
             setOnClickListener { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
@@ -463,7 +486,7 @@ class MainActivity : AppCompatActivity() {
         box.addView(key); box.addView(city); box.addView(battery)
         box.addView(musicSwitch); box.addView(music); box.addView(loadSnd)
         box.addView(voiceSwitch); box.addView(providerBtn); box.addView(vKey); box.addView(vId); box.addView(testBtn)
-        box.addView(notif)
+        box.addView(notif); box.addView(crashBtn)
         box.addView(access)
         AlertDialog.Builder(this).setTitle("Configurações")
             .setView(ScrollView(this).apply { addView(box) })
@@ -474,6 +497,55 @@ class MainActivity : AppCompatActivity() {
                 prefs.city = city.text.toString()
             }
             .setNegativeButton("Fechar", null).show()
+    }
+
+    private fun reasonName(r: Int): String = when (r) {
+        1 -> "saiu sozinho"
+        2 -> "sinal do sistema"
+        3 -> "pouca memória"
+        4 -> "ERRO (crash)"
+        5 -> "erro nativo"
+        6 -> "travou (ANR)"
+        7 -> "falha ao iniciar"
+        8 -> "mudança de permissão"
+        9 -> "uso excessivo de recursos"
+        10 -> "fechado pelo usuário"
+        11 -> "forçado a parar"
+        12 -> "dependência caiu"
+        13 -> "outro motivo"
+        14 -> "congelado pelo sistema"
+        else -> "código $r"
+    }
+
+    /** Mostra o erro que derrubou o app e os motivos das últimas vezes que ele fechou. */
+    private fun showLastError() {
+        val sb = StringBuilder()
+        val f = java.io.File(filesDir, "crash.txt")
+        sb.append(if (f.exists()) f.readText().take(2500) else "Nenhum erro registrado.")
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                val am = getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+                sb.append("\n\nÚltimas vezes que o app fechou:\n")
+                for (r in am.getHistoricalProcessExitReasons(packageName, 0, 6)) {
+                    val whenTxt = SimpleDateFormat("dd/MM HH:mm:ss", Locale.US).format(Date(r.timestamp))
+                    sb.append(whenTxt).append("  ").append(reasonName(r.reason)).append("  ")
+                        .append(r.description ?: "").append("\n")
+                }
+            } catch (e: Exception) {
+                sb.append("\n(não consegui ler o histórico: ").append(e.message).append(")")
+            }
+        }
+        val tv = TextView(this).apply {
+            text = sb.toString()
+            textSize = 12f
+            setPadding(48, 24, 48, 0)
+            setTextIsSelectable(true)
+        }
+        AlertDialog.Builder(this).setTitle("Último erro")
+            .setView(ScrollView(this).apply { addView(tv) })
+            .setPositiveButton("Fechar", null)
+            .setNeutralButton("Limpar") { _, _ -> f.delete() }
+            .show()
     }
 
     override fun onDestroy() {

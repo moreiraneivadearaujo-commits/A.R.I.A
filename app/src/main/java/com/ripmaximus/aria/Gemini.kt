@@ -7,14 +7,35 @@ import java.net.URL
 
 /** Fala com a API do Gemini. A chave fica só no aparelho, nunca no código. Tenta vários modelos em ordem. */
 object Gemini {
-    private val MODELS = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash")
+    // o modelo "lite" é o mais rápido, por isso vai primeiro
+    private val MODELS = listOf("gemini-3.5-flash-lite", "gemini-3.8-flash")
+
+    private const val SYSTEM =
+        "Você é a Aria, assistente pessoal em português do Brasil. Responda curto e direto, em no máximo 3 frases, " +
+            "a menos que peçam detalhes. Texto simples, sem markdown. Use o contexto da conversa."
+
+    private fun contentsOf(history: List<Pair<String, String>>, text: String): JSONArray {
+        val arr = JSONArray()
+        for ((role, t) in history) {
+            arr.put(JSONObject().put("role", role).put("parts", JSONArray().put(JSONObject().put("text", t))))
+        }
+        arr.put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", text))))
+        return arr
+    }
 
     /** Chamar sempre em thread de fundo. */
-    fun ask(apiKey: String, prompt: String, useSearch: Boolean = false): String {
+    fun ask(apiKey: String, prompt: String, useSearch: Boolean = false): String =
+        send(apiKey, contentsOf(emptyList(), prompt), useSearch)
+
+    /** Pergunta usando a memória curta da conversa. */
+    fun chat(apiKey: String, history: List<Pair<String, String>>, text: String): String =
+        send(apiKey, contentsOf(history, text), false)
+
+    private fun send(apiKey: String, contents: JSONArray, useSearch: Boolean): String {
         if (apiKey.isBlank()) return "Cole sua chave do Google nas configurações primeiro."
         val errs = mutableListOf<String>()
         for (m in MODELS) {
-            val (code, text) = call(apiKey, m, prompt, useSearch)
+            val (code, text) = call(apiKey, m, contents, useSearch)
             if (code in 200..299) return text
             if (code == -1) { errs.add(text); continue }
             if (text.contains("API key not valid")) return "Chave inválida. Confere se colou ela inteira."
@@ -53,21 +74,20 @@ object Gemini {
         }
     }
 
-    private fun call(apiKey: String, model: String, prompt: String, useSearch: Boolean): Pair<Int, String> {
+    private fun call(apiKey: String, model: String, contents: JSONArray, useSearch: Boolean): Pair<Int, String> {
         return try {
             val conn = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
                 .openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
             conn.setRequestProperty("Content-Type", "application/json")
             conn.setRequestProperty("x-goog-api-key", apiKey)
-            conn.connectTimeout = 15000
-            conn.readTimeout = 40000
+            conn.connectTimeout = 8000
+            conn.readTimeout = 14000 // se um modelo travar, passa logo pro próximo
             conn.doOutput = true
 
             val body = JSONObject().apply {
-                put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text",
-                    "Você é a Aria, assistente pessoal em português do Brasil. Responda curto e direto, em texto simples, sem markdown."))))
-                put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+                put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", SYSTEM))))
+                put("contents", contents)
                 if (useSearch) put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
             }
             conn.outputStream.use { it.write(body.toString().toByteArray()) }

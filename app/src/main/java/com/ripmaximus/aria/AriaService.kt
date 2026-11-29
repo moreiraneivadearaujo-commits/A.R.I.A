@@ -103,16 +103,27 @@ class AriaService : Service() {
 
     private fun startListening() {
         ui.post {
+            try {
+                listenNow()
+            } catch (t: Throwable) {
+                session = false
+                show("Não consegui abrir o microfone: " + t.javaClass.simpleName + " " + (t.message ?: ""))
+            }
+        }
+    }
+
+    private fun listenNow() {
+        run {
             show("Abrindo o microfone...")
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 session = false
                 show("Abra a Aria e dê a permissão do microfone.")
-                return@post
+                return@run
             }
             if (!SpeechRecognizer.isRecognitionAvailable(this)) {
                 session = false
                 show("Reconhecimento de voz indisponível neste aparelho.")
-                return@post
+                return@run
             }
             Voice.stop()
             recognizer?.destroy()
@@ -177,16 +188,32 @@ class AriaService : Service() {
         }
         show("Você: $text\nPensando...")
         orchestrator.handle(text) { result ->
-            show(result)
             val waiting = orchestrator.awaitingMessage()
             val again = waiting || session
+            var shown = false
+            val showNow: () -> Unit = {
+                if (!shown) {
+                    shown = true
+                    show(result)
+                }
+            }
             if (prefs.voiceEnabled && !waiting) {
-                Voice.speak(this, prefs, result, onDone = { if (again) listenSoon() }) { err ->
-                    show("[voz] $err")
+                // o texto aparece na mesma hora em que a voz começa
+                ui.postDelayed({ showNow() }, 6000)
+                Voice.speak(
+                    this, prefs, result,
+                    onStart = { ui.post { showNow() } },
+                    onDone = { if (again) listenSoon() }
+                ) { err ->
+                    ui.post {
+                        shown = true
+                        show(result + "\n\n[voz] " + err)
+                    }
                     if (again) listenSoon()
                 }
-            } else if (again) {
-                listenSoon()
+            } else {
+                showNow()
+                if (again) listenSoon()
             }
         }
     }
