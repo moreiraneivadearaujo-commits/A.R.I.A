@@ -7,15 +7,13 @@ interface Brain {
 
 /** Entende comandos por regras. Tudo que não reconhece vira pergunta pro Gemini. */
 class RuleBrain : Brain {
-
     override fun decide(command: String, screen: String, memory: String): Action {
         val c = command.trim().lowercase().trimEnd('.', '!', '?')
 
         // Composto: "abra o google e pesquise roblox"
-        // Mantém as duas ações: primeiro abre o app e depois faz a pesquisa.
+        // Primeiro abre o app e depois executa a pesquisa.
         val comp = Regex(
-            "^(?:abr\w*|abre)\s+(?:o |a )?(.+?)\s+e\s+" +
-            "(?:pesquis\w*|busc\w*|procur\w*)(?:\s+por)?\s+(.+)$"
+            """^(?:abr\w*|abre)\s+(?:o |a )?(.+?)\s+e\s+(?:pesquis\w*|busc\w*|procur\w*)(?:\s+por)?\s+(.+)$"""
         ).find(c)
 
         if (comp != null) {
@@ -33,11 +31,10 @@ class RuleBrain : Brain {
         return when {
             c.contains("notícia") || c.contains("noticia") -> Action.News
 
-            Regex("^(pesquis\w*|busc\w*|procur\w*)(\s+por)?\s+")
-                .containsMatchIn(c) ->
+            Regex("""^(pesquis\w*|busc\w*|procur\w*)(\s+por)?\s+""").containsMatchIn(c) ->
                 Action.Search(
                     c.replace(
-                        Regex("^(pesquis\w*|busc\w*|procur\w*)(\s+por)?\s+"),
+                        Regex("""^(pesquis\w*|busc\w*|procur\w*)(\s+por)?\s+"""),
                         ""
                     ).trim()
                 )
@@ -73,7 +70,7 @@ class RuleBrain : Brain {
                 Action.Scroll(true)
 
             c.contains("alarme") -> {
-                val m = Regex("(\d{1,2})\s*(?:[:h]\s*(\d{2}))?").find(c)
+                val m = Regex("""(\d{1,2})\s*(?:[:h]\s*(\d{2}))?""").find(c)
 
                 if (m != null) {
                     Action.Alarm(
